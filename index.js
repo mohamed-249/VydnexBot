@@ -5,6 +5,8 @@
 
 const TelegramBot = require('node-telegram-bot-api');
 const { spawn } = require('child_process');
+const http = require('http');
+const { createHmac } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -14,7 +16,8 @@ if (!TOKEN) {
   console.error('يرجى تعيين متغير البيئة BOT_TOKEN.');
   process.exit(1);
 }
-const bot = new TelegramBot(TOKEN, { polling: true });
+const RENDER_URL = process.env.RENDER_EXTERNAL_URL;
+const bot = new TelegramBot(TOKEN, { polling: !RENDER_URL });
 
 // الحد الافتراضي لرفع الملفات عبر Telegram Bot API هو 50 ميغابايت. الخادم المحلي يرفع الحد إلى 2 غيغابايت.
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -197,9 +200,57 @@ bot.on('message', async (msg) => {
 
 bot.on('polling_error', (e) => console.error('[الاتصال]', e.message));
 
+if (RENDER_URL) {
+  const port = Number(process.env.PORT || 10000);
+  const secret = createHmac('sha256', TOKEN).update('render-telegram-webhook').digest('hex');
+  const webhookUrl = new URL('/telegram-webhook', RENDER_URL).toString();
+  const server = http.createServer((req, res) => {
+    if (req.method !== 'POST' || req.url !== '/telegram-webhook') {
+      res.writeHead(404).end();
+      return;
+    }
+
+    if (req.headers['x-telegram-bot-api-secret-token'] !== secret) {
+      res.writeHead(403).end();
+      return;
+    }
+
+    let body = '';
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 1024 * 1024) tooLarge = true;
+    });
+    req.on('end', () => {
+      if (tooLarge) {
+        res.writeHead(413).end();
+        return;
+      }
+      try {
+        bot.processUpdate(JSON.parse(body));
+        res.writeHead(200).end('ok');
+      } catch (err) {
+        console.error('تعذر معالجة تحديث تيليغرام:', err.message);
+        res.writeHead(400).end();
+      }
+    });
+  });
+
+  server.listen(port, '0.0.0.0', () => {
+    bot.setWebHook(webhookUrl, { secret_token: secret })
+      .then(() => console.log(`البوت يعمل عبر الاتصال الآمن على المنفذ ${port}.`))
+      .catch((err) => {
+        console.error('تعذر إعداد استقبال رسائل تيليغرام:', err.message);
+        server.close(() => process.exit(1));
+      });
+  });
+} else {
+  console.log('البوت يعمل عبر الاستطلاع الدوري.');
+}
+
 process.on('SIGINT', () => {
   fs.rmSync(WORK_DIR, { recursive: true, force: true });
   process.exit(0);
 });
 
-console.log(`البوت يعمل. المحرك: ${YTDLP}. ffmpeg: ${HAS_FFMPEG ? 'متوفر' : 'غير متوفر'}. مجلد العمل: ${WORK_DIR}`);
+console.log(`محرك التنزيل: ${YTDLP}. ffmpeg: ${HAS_FFMPEG ? 'متوفر' : 'غير متوفر'}. مجلد العمل: ${WORK_DIR}`);
