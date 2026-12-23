@@ -6,6 +6,7 @@
 const TelegramBot = require('node-telegram-bot-api');
 const { spawn } = require('child_process');
 const http = require('http');
+const https = require('https');
 const { createHmac } = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -21,6 +22,8 @@ const bot = new TelegramBot(TOKEN, { polling: !RENDER_URL });
 
 // الحد الافتراضي لرفع الملفات عبر Telegram Bot API هو 50 ميغابايت. الخادم المحلي يرفع الحد إلى 2 غيغابايت.
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
 
 // الملف المدمج له الأولوية — خدمة Render تضعه داخل ./.bin
 const BUNDLED_YTDLP = path.join(__dirname, '.bin', 'yt-dlp');
@@ -97,6 +100,137 @@ function findOutput(dir) {
     .filter(x => fs.statSync(x.p).isFile())
     .sort((a, b) => fs.statSync(b.p).mtimeMs - fs.statSync(a.p).mtimeMs);
   return files.length ? files[0].p : null;
+}
+
+function requestUrl(url, method = 'GET', redirectCount = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirectCount > 5) {
+      reject(new Error('تجاوزت عدد عمليات إعادة التوجيه المسموح بها.'));
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      reject(new Error('رابط غير صالح.'));
+      return;
+    }
+
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      reject(new Error('نوع الرابط غير مدعوم.'));
+      return;
+    }
+
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.request(parsed, { method }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        resolve(requestUrl(new URL(res.headers.location, parsed).toString(), method, redirectCount + 1));
+        return;
+      }
+      resolve(res);
+    });
+    req.setTimeout(30000, () => req.destroy(new Error('انتهت مهلة الاتصال بالرابط.')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function inspectImageUrl(url) {
+  let pathname;
+  try {
+    pathname = new URL(url).pathname.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  if (IMAGE_EXTENSIONS.has(path.extname(pathname))) return true;
+
+  try {
+    const res = await requestUrl(url, 'HEAD');
+    res.resume();
+    return res.statusCode >= 200 &&
+      res.statusCode < 500 &&
+      /^image\/(?:jpeg|png|webp|gif|bmp)/i.test(res.headers['content-type'] || '');
+  } catch {
+    return false;
+  }
+}
+
+async function downloadImageTo(url, jobDir) {
+  const res = await requestUrl(url, 'GET');
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    res.resume();
+    throw new Error('تعذر جلب الصورة.');
+  }
+
+  const contentType = (res.headers['content-type'] || '').toLowerCase();
+  if (!/^image\/(?:jpeg|png|webp|gif|bmp)/i.test(contentType)) {
+    res.resume();
+    throw new Error('الرابط لا يشير إلى صورة مدعومة.');
+  }
+
+  const declaredSize = Number(res.headers['content-length']);
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_PHOTO_BYTES) {
+    res.resume();
+    throw new Error('حجم الصورة يتجاوز الحد المسموح للإرسال.');
+  }
+
+  let extension = '.jpg';
+  if (contentType.includes('png')) extension = '.png';
+  else if (contentType.includes('webp')) extension = '.webp';
+  else if (contentType.includes('gif')) extension = '.gif';
+  else if (contentType.includes('bmp')) extension = '.bmp';
+
+  const filePath = path.join(jobDir, `image${extension}`);
+  await new Promise((resolve, reject) => {
+    const file = fs.createWriteStream(filePath);
+    let downloadedBytes = 0;
+    res.on('data', (chunk) => {
+      downloadedBytes += chunk.length;
+      if (downloadedBytes > MAX_PHOTO_BYTES) {
+        res.destroy();
+        file.destroy();
+        fs.rmSync(filePath, { force: true });
+        reject(new Error('حجم الصورة يتجاوز الحد المسموح للإرسال.'));
+      }
+    });
+    res.pipe(file);
+    file.on('finish', resolve);
+    file.on('error', reject);
+    res.on('error', reject);
+  });
+
+  return filePath;
+}
+
+async function handleImageUrl(msg, url) {
+  const chatId = msg.chat.id;
+  const status = await bot.sendMessage(chatId, '⏳ جارٍ تنزيل الصورة…');
+  const jobDir = fs.mkdtempSync(path.join(WORK_DIR, 'image-'));
+
+  try {
+    const filePath = await downloadImageTo(url, jobDir);
+    await bot.sendPhoto(chatId, filePath, {
+      caption: 'تم تنزيل الصورة بنجاح.',
+    }, {
+      filename: path.basename(filePath),
+      contentType: path.extname(filePath).toLowerCase() === '.jpg' ||
+        path.extname(filePath).toLowerCase() === '.jpeg'
+        ? 'image/jpeg'
+        : `image/${path.extname(filePath).slice(1).toLowerCase()}`,
+    });
+    await bot.deleteMessage(chatId, status.message_id).catch(() => {});
+  } catch (err) {
+    console.error('تعذر تنزيل الصورة:', err.message);
+    await bot.editMessageText(
+      '❌ تعذر تنزيل الصورة. تحقق من الرابط وحاول مرة أخرى.',
+      { chat_id: chatId, message_id: status.message_id }
+    ).catch(() => {});
+  } finally {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  }
 }
 
 async function handleUrl(msg, url) {
@@ -177,12 +311,20 @@ async function handleUrl(msg, url) {
 bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const text = (msg.text || '').trim();
-  if (!text) return;
+  if (!text) {
+    if (msg.photo && msg.photo.length) {
+      const photo = msg.photo[msg.photo.length - 1];
+      return bot.sendPhoto(chatId, photo.file_id, {
+        caption: 'تم استلام الصورة بنجاح.',
+      });
+    }
+    return;
+  }
 
   if (text === '/start' || text === '/help') {
     return bot.sendMessage(chatId,
-      '🎬 أرسل رابط الفيديو وسأتولى تنزيله وإرساله إليك.\n\n' +
-      'يدعم روابط يوتيوب وتيك توك وإنستغرام وإكس وريديت وفيميو وفيسبوك، وروابط الفيديو المباشرة.'
+      '🎬 أرسل رابط الفيديو أو الصورة وسأتولى تنزيله وإرساله إليك.\n\n' +
+      'يمكنك إرسال روابط يوتيوب وتيك توك وإنستغرام وإكس وريديت وفيميو وفيسبوك، وروابط الوسائط المباشرة، أو إرسال صورة مباشرة.'
     );
   }
 
@@ -193,9 +335,14 @@ bot.on('message', async (msg) => {
   }
 
   const urlMatch = text.match(/https?:\/\/\S+/i);
-  if (!urlMatch) return bot.sendMessage(chatId, 'أرسل رابط الفيديو أولًا.');
+  if (!urlMatch) return bot.sendMessage(chatId, 'أرسل رابط الفيديو أو الصورة أولًا.');
 
-  await handleUrl(msg, urlMatch[0]);
+  const url = urlMatch[0];
+  if (await inspectImageUrl(url)) {
+    await handleImageUrl(msg, url);
+  } else {
+    await handleUrl(msg, url);
+  }
 });
 
 bot.on('polling_error', (e) => console.error('[الاتصال]', e.message));
