@@ -2,9 +2,9 @@
   "name": "tg-video-bot",
   "version": "1.0.0",
   "private": true,
-  "main": "bot.js",
+  "main": "index.js",
   "scripts": {
-    "start": "node bot.js"
+    "start": "node index.js"
   },
   "engines": {
     "node": ">=18"
