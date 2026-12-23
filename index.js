@@ -100,12 +100,12 @@ async function handleUrl(msg, url) {
   const chatId = msg.chat.id;
   const status = await bot.sendMessage(chatId, '⏳ جارٍ جلب معلومات الوسائط…');
 
-  let title = 'فيديو';
+  let duration = '';
   try {
     const meta = await probeMeta(url);
-    title = (meta.title || 'فيديو').slice(0, 120);
+    if (meta.duration) duration = `\n⏱ مدة الفيديو: ${Math.round(meta.duration)} ثانية`;
     await bot.editMessageText(
-      `⏳ جارٍ التنزيل: ${title}\n${meta.duration ? `⏱ ${Math.round(meta.duration)} ثانية • ` : ''}${meta.extractor || ''}`,
+      `⏳ جارٍ تنزيل الفيديو${duration}`,
       { chat_id: chatId, message_id: status.message_id }
     );
   } catch { /* title probe is best-effort */ }
@@ -117,7 +117,7 @@ async function handleUrl(msg, url) {
     if (whole >= lastPct + 20 && whole < 100) {
       lastPct = whole;
       bot.editMessageText(
-        `⏳ جارٍ التنزيل: ${title}\n${whole}%`,
+        `⏳ جارٍ تنزيل الفيديو: ${whole}%`,
         { chat_id: chatId, message_id: status.message_id }
       ).catch(() => {});
     }
@@ -135,14 +135,14 @@ async function handleUrl(msg, url) {
 
     const size = fs.statSync(filePath).size;
     await bot.editMessageText(
-      `📤 جارٍ الرفع: ${title}\n${humanSize(size)}`,
+      `📤 جارٍ إرسال الفيديو\nالحجم: ${humanSize(size)}`,
       { chat_id: chatId, message_id: status.message_id }
     );
 
     if (size > MAX_UPLOAD_BYTES) {
       await bot.editMessageText(
-        `⚠️ حجم الملف ${humanSize(size)} — يتجاوز الحد الأقصى للرفع وهو 50 ميغابايت في Bot API.\n` +
-        `استخدم خادم Bot API محليًا لرفع ما يصل إلى 2 غيغابايت، أو اختر صيغة أصغر.\n` +
+        `⚠️ حجم الملف ${humanSize(size)} ويتجاوز الحد الأقصى للإرسال، وهو 50 ميغابايت.\n` +
+        `أرسل رابط فيديو بجودة أو حجم أقل.\n` +
         `الرابط: ${url}`,
         { chat_id: chatId, message_id: status.message_id }
       );
@@ -150,7 +150,7 @@ async function handleUrl(msg, url) {
     }
 
     await bot.sendVideo(chatId, filePath, {
-      caption: title.slice(0, 1000),
+      caption: 'تم تنزيل الفيديو بنجاح.',
       supports_streaming: true,
     }, {
       filename: path.basename(filePath),
@@ -160,8 +160,9 @@ async function handleUrl(msg, url) {
     await bot.deleteMessage(chatId, status.message_id).catch(() => {});
   } catch (err) {
     active.delete(chatId);
+    console.error('تعذر تنزيل الفيديو:', err.message);
     await bot.editMessageText(
-      `❌ فشل التنزيل: ${String(err.message).slice(0, 300)}`,
+      '❌ تعذر تنزيل الفيديو. تحقق من الرابط وحاول مرة أخرى.',
       { chat_id: chatId, message_id: status.message_id }
     ).catch(() => {});
   } finally {
@@ -177,8 +178,8 @@ bot.on('message', async (msg) => {
 
   if (text === '/start' || text === '/help') {
     return bot.sendMessage(chatId,
-      '🎬 أرسل رابط أي فيديو، وسأحاول تنزيله وإرسال الفيديو لك.\n\n' +
-      'يدعم روابط YouTube وTikTok وInstagram وTwitter/X وReddit وVimeo وFacebook وروابط MP4 المباشرة وأي رابط يدعمه yt-dlp.'
+      '🎬 أرسل رابط الفيديو وسأتولى تنزيله وإرساله إليك.\n\n' +
+      'يدعم روابط يوتيوب وتيك توك وإنستغرام وإكس وريديت وفيميو وفيسبوك، وروابط الفيديو المباشرة.'
     );
   }
 
