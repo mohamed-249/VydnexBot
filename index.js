@@ -1,6 +1,6 @@
-// language: JavaScript (Node.js 18+), file: index.js
-// Telegram video downloader — accepts any yt-dlp-supported URL, downloads, uploads back.
-// Prefers a bundled yt-dlp at ./.bin/yt-dlp, falls back to PATH.
+// لغة: JavaScript (Node.js 18+)، الملف: index.js
+// بوت تنزيل الفيديوهات عبر تيليغرام — يدعم روابط yt-dlp وينزل الملفات ويرسلها للمستخدم.
+// يستخدم ملف yt-dlp المدمج داخل ./.bin أولًا، ثم يبحث عنه في مسار النظام.
 'use strict';
 
 const TelegramBot = require('node-telegram-bot-api');
@@ -9,17 +9,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const TOKEN = process.env.BOT_TOKEN || '9077957215:AAFdCzUfeYzdmzYL1RjUxIxHTShg3dS7xvg'; // rotate after testing
+const TOKEN = process.env.BOT_TOKEN;
+if (!TOKEN) {
+  console.error('يرجى تعيين متغير البيئة BOT_TOKEN.');
+  process.exit(1);
+}
 const bot = new TelegramBot(TOKEN, { polling: true });
 
-// Telegram Bot API default upload ceiling is 50 MB. Local API server raises this to 2 GB.
+// الحد الافتراضي لرفع الملفات عبر Telegram Bot API هو 50 ميغابايت. الخادم المحلي يرفع الحد إلى 2 غيغابايت.
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
-// Bundled binary takes precedence — Render build drops it in ./.bin
+// الملف المدمج له الأولوية — خدمة Render تضعه داخل ./.bin
 const BUNDLED_YTDLP = path.join(__dirname, '.bin', 'yt-dlp');
 const YTDLP = fs.existsSync(BUNDLED_YTDLP) ? BUNDLED_YTDLP : 'yt-dlp';
 
-// ffmpeg is optional — if missing, we fall back to single-file formats that need no merge.
+// ffmpeg اختياري — عند غيابه نستخدم صيغة ملف واحد لا تحتاج دمجًا.
 const HAS_FFMPEG = (() => {
   try {
     const r = require('child_process').spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
@@ -28,16 +32,16 @@ const HAS_FFMPEG = (() => {
 })();
 
 const WORK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-video-'));
-const active = new Map(); // chatId -> child process (for /cancel)
+const active = new Map(); // معرّف المحادثة -> عملية التنزيل (لأمر /cancel)
 
 function humanSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes < 1024) return `${bytes} بايت`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} كيلوبايت`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} ميغابايت`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} غيغابايت`;
 }
 
-// Format selector: merge (best quality) when ffmpeg exists, single-file fallback otherwise.
+// اختيار الجودة: دمج أفضل صيغة عند توفر ffmpeg، وإلا استخدام صيغة ملف واحد.
 function formatSelector() {
   return HAS_FFMPEG
     ? 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b'
@@ -75,10 +79,10 @@ function downloadTo(url, jobDir, onProgress) {
       if (m && onProgress) onProgress(parseFloat(m[1]));
     });
     p.stderr.on('data', d => errBuf += d.toString());
-    p.on('close', c => c === 0 ? resolve() : reject(new Error(errBuf.slice(-400) || `yt-dlp exited ${c}`)));
+    p.on('close', c => c === 0 ? resolve() : reject(new Error(errBuf.slice(-400) || `أوقف yt-dlp التنفيذ برمز الخطأ ${c}`)));
     p.on('error', reject);
 
-    // caller can kill via the returned handle through active map
+    // يمكن إيقاف العملية من قائمة التنزيلات النشطة
     downloadTo._lastProc = p;
     if (downloadTo._onSpawn) downloadTo._onSpawn(p);
   });
@@ -94,14 +98,14 @@ function findOutput(dir) {
 
 async function handleUrl(msg, url) {
   const chatId = msg.chat.id;
-  const status = await bot.sendMessage(chatId, '⏳ Fetching media info…');
+  const status = await bot.sendMessage(chatId, '⏳ جارٍ جلب معلومات الوسائط…');
 
-  let title = 'video';
+  let title = 'فيديو';
   try {
     const meta = await probeMeta(url);
-    title = (meta.title || 'video').slice(0, 120);
+    title = (meta.title || 'فيديو').slice(0, 120);
     await bot.editMessageText(
-      `⏳ Downloading: ${title}\n${meta.duration ? `⏱ ${Math.round(meta.duration)}s • ` : ''}${meta.extractor || ''}`,
+      `⏳ جارٍ التنزيل: ${title}\n${meta.duration ? `⏱ ${Math.round(meta.duration)} ثانية • ` : ''}${meta.extractor || ''}`,
       { chat_id: chatId, message_id: status.message_id }
     );
   } catch { /* title probe is best-effort */ }
@@ -113,13 +117,13 @@ async function handleUrl(msg, url) {
     if (whole >= lastPct + 20 && whole < 100) {
       lastPct = whole;
       bot.editMessageText(
-        `⏳ Downloading: ${title}\n${whole}%`,
+        `⏳ جارٍ التنزيل: ${title}\n${whole}%`,
         { chat_id: chatId, message_id: status.message_id }
       ).catch(() => {});
     }
   };
 
-  // wire the live proc into active map so /cancel can kill it
+  // ربط العملية النشطة حتى يمكن إيقافها عبر /cancel
   downloadTo._onSpawn = (p) => active.set(chatId, p);
 
   try {
@@ -127,19 +131,19 @@ async function handleUrl(msg, url) {
     active.delete(chatId);
 
     const filePath = findOutput(jobDir);
-    if (!filePath) throw new Error('No output file produced.');
+    if (!filePath) throw new Error('تعذر إنشاء ملف التنزيل.');
 
     const size = fs.statSync(filePath).size;
     await bot.editMessageText(
-      `📤 Uploading: ${title}\n${humanSize(size)}`,
+      `📤 جارٍ الرفع: ${title}\n${humanSize(size)}`,
       { chat_id: chatId, message_id: status.message_id }
     );
 
     if (size > MAX_UPLOAD_BYTES) {
       await bot.editMessageText(
-        `⚠️ File is ${humanSize(size)} — exceeds the 50 MB Bot API upload limit.\n` +
-        `Run a local Bot API server (raises limit to 2 GB) or use a smaller format.\n` +
-        `Source: ${url}`,
+        `⚠️ حجم الملف ${humanSize(size)} — يتجاوز الحد الأقصى للرفع وهو 50 ميغابايت في Bot API.\n` +
+        `استخدم خادم Bot API محليًا لرفع ما يصل إلى 2 غيغابايت، أو اختر صيغة أصغر.\n` +
+        `الرابط: ${url}`,
         { chat_id: chatId, message_id: status.message_id }
       );
       return;
@@ -157,7 +161,7 @@ async function handleUrl(msg, url) {
   } catch (err) {
     active.delete(chatId);
     await bot.editMessageText(
-      `❌ Download failed: ${String(err.message).slice(0, 300)}`,
+      `❌ فشل التنزيل: ${String(err.message).slice(0, 300)}`,
       { chat_id: chatId, message_id: status.message_id }
     ).catch(() => {});
   } finally {
@@ -173,29 +177,28 @@ bot.on('message', async (msg) => {
 
   if (text === '/start' || text === '/help') {
     return bot.sendMessage(chatId,
-      '🎬 Send me any video link — YouTube, TikTok, Instagram, Twitter/X, Reddit, Vimeo, Facebook, direct MP4 URLs, and anything yt-dlp supports.\n\n' +
-      `Engine: ${YTDLP}\nffmpeg: ${HAS_FFMPEG ? 'yes (best quality merge)' : 'no (single-file fallback)'}\n\n` +
-      'Commands:\n/start — this message\n/cancel — stop the current download'
+      '🎬 أرسل رابط أي فيديو، وسأحاول تنزيله وإرسال الفيديو لك.\n\n' +
+      'يدعم روابط YouTube وTikTok وInstagram وTwitter/X وReddit وVimeo وFacebook وروابط MP4 المباشرة وأي رابط يدعمه yt-dlp.'
     );
   }
 
   if (text === '/cancel') {
     const p = active.get(chatId);
-    if (p) { p.kill('SIGKILL'); active.delete(chatId); return bot.sendMessage(chatId, '🛑 Cancelled.'); }
-    return bot.sendMessage(chatId, 'Nothing to cancel.');
+    if (p) { p.kill('SIGKILL'); active.delete(chatId); return bot.sendMessage(chatId, '🛑 تم إلغاء التنزيل.'); }
+    return bot.sendMessage(chatId, 'لا يوجد تنزيل لإلغائه حاليًا.');
   }
 
   const urlMatch = text.match(/https?:\/\/\S+/i);
-  if (!urlMatch) return bot.sendMessage(chatId, 'Send me a video URL.');
+  if (!urlMatch) return bot.sendMessage(chatId, 'أرسل رابط الفيديو أولًا.');
 
   await handleUrl(msg, urlMatch[0]);
 });
 
-bot.on('polling_error', (e) => console.error('[polling]', e.message));
+bot.on('polling_error', (e) => console.error('[الاتصال]', e.message));
 
 process.on('SIGINT', () => {
   fs.rmSync(WORK_DIR, { recursive: true, force: true });
   process.exit(0);
 });
 
-console.log(`Bot running. Engine: ${YTDLP}. ffmpeg: ${HAS_FFMPEG ? 'yes' : 'no'}. Work dir: ${WORK_DIR}`);
+console.log(`البوت يعمل. المحرك: ${YTDLP}. ffmpeg: ${HAS_FFMPEG ? 'متوفر' : 'غير متوفر'}. مجلد العمل: ${WORK_DIR}`);
